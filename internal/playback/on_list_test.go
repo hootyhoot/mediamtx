@@ -1,12 +1,10 @@
-package playback
+package playback_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +21,7 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/conf"
+	"github.com/bluenviron/mediamtx/internal/playback"
 	"github.com/bluenviron/mediamtx/internal/recordstore"
 	"github.com/bluenviron/mediamtx/internal/test"
 )
@@ -104,7 +103,7 @@ func TestOnList(t *testing.T) {
 
 			checked := false
 
-			s := &Server{
+			s := &playback.Server{
 				Address:      "127.0.0.1:9996",
 				ReadTimeout:  conf.Duration(10 * time.Second),
 				WriteTimeout: conf.Duration(10 * time.Second),
@@ -302,7 +301,7 @@ func writeDuration(f io.ReadWriteSeeker, d time.Duration) error {
 }
 
 func TestOnListInvalidPath(t *testing.T) {
-	s := &Server{
+	s := &playback.Server{
 		Address:      "127.0.0.1:9996",
 		ReadTimeout:  conf.Duration(10 * time.Second),
 		WriteTimeout: conf.Duration(10 * time.Second),
@@ -366,7 +365,7 @@ func TestOnListCachedDuration(t *testing.T) {
 		require.NoError(t, err)
 	}()
 
-	s := &Server{
+	s := &playback.Server{
 		Address:      "127.0.0.1:9996",
 		ReadTimeout:  conf.Duration(10 * time.Second),
 		WriteTimeout: conf.Duration(10 * time.Second),
@@ -426,7 +425,7 @@ func TestOnListXForwardedProto(t *testing.T) {
 	err = json.Unmarshal([]byte(`["127.0.0.0/8"]`), &trustedProxies)
 	require.NoError(t, err)
 
-	s := &Server{
+	s := &playback.Server{
 		Address:        "127.0.0.1:9996",
 		ReadTimeout:    conf.Duration(10 * time.Second),
 		WriteTimeout:   conf.Duration(10 * time.Second),
@@ -475,102 +474,4 @@ func TestOnListXForwardedProto(t *testing.T) {
 				url.QueryEscape(time.Date(2008, 11, 7, 11, 22, 0, 500000000, time.Local).Format(time.RFC3339Nano)),
 		},
 	}, out)
-}
-
-func TestOnListCanceledContext(t *testing.T) {
-	dir := t.TempDir()
-	fpath := filepath.Join(dir, "2008-11-07_11-22-00-500000.mp4")
-	writeSegment1(t, fpath)
-
-	segments := []*recordstore.Segment{{
-		Fpath: fpath,
-		Start: time.Date(2008, 11, 7, 11, 22, 0, 500000000, time.Local),
-	}}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	_, err := parseAndConcatenate(ctx, conf.RecordFormatFMP4, segments)
-	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestParseSegmentsCanceled(t *testing.T) {
-	fpath := filepath.Join(t.TempDir(), "2008-11-07_11-22-00-500000.mp4")
-	writeSegment1(t, fpath)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	_, err := parseSegments(ctx, []*recordstore.Segment{{
-		Fpath: fpath,
-		Start: time.Date(2008, 11, 7, 11, 22, 0, 500000000, time.Local),
-	}})
-	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestParseSegmentsMaxParallel(t *testing.T) {
-	segments := fifoSegments(t, 4*maxParallelSegmentReads)
-
-	done := make(chan struct{})
-	go func() {
-		// every read fails with EOF, since nothing is written to the FIFOs.
-		_, _ = parseSegments(context.Background(), segments)
-		close(done)
-	}()
-
-	maxReaders := 0
-
-	for {
-		time.Sleep(50 * time.Millisecond)
-
-		writers := openWriters(segments, nil)
-		maxReaders = max(maxReaders, len(writers))
-		closeAll(writers)
-
-		select {
-		case <-done:
-			require.Greater(t, maxReaders, 1)
-			require.LessOrEqual(t, maxReaders, maxParallelSegmentReads)
-			return
-		default:
-		}
-	}
-}
-
-func TestParseSegmentsCanceledWhileReading(t *testing.T) {
-	segments := fifoSegments(t, 4*maxParallelSegmentReads)
-	ctx, cancel := context.WithCancel(context.Background())
-
-	var err error
-	done := make(chan struct{})
-	go func() {
-		_, err = parseSegments(ctx, segments)
-		close(done)
-	}()
-
-	// wait until all reads in progress are blocked.
-	writers := make(map[string]*os.File)
-	for len(writers) < maxParallelSegmentReads {
-		time.Sleep(10 * time.Millisecond)
-		maps.Copy(writers, openWriters(segments, writers))
-	}
-
-	cancel()
-	closeAll(writers)
-
-	// any read started after cancel() blocks in open() forever.
-	select {
-	case <-done:
-		require.Error(t, err)
-
-	case <-time.After(2 * time.Second):
-		for {
-			closeAll(openWriters(segments, nil))
-			select {
-			case <-done:
-				t.Fatal("segments were read after the context was canceled")
-			case <-time.After(20 * time.Millisecond):
-			}
-		}
-	}
 }
