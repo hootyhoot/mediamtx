@@ -19,7 +19,7 @@ type Header struct {
 	GroupID       uint64
 }
 
-func (h *Header) read(r io.Reader) error {
+func (h *Header) Read(r io.Reader) error {
 	var b [1]byte
 	_, err := io.ReadFull(r, b[:])
 	if err != nil {
@@ -93,4 +93,11 @@ func (h Header) marshalTo(buf []byte) int {
 	pos += varint.Varint(h.TrackAlias).MarshalTo(buf[pos:])
 	pos += varint.Varint(h.GroupID).MarshalTo(buf[pos:])
 	return pos
+}
+
+// Marshal encodes a Header.
+func (h Header) Marshal() []byte {
+	buf := make([]byte, h.marshalSize())
+	h.marshalTo(buf)
+	return buf
 }
